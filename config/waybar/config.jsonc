@@ -60,7 +60,8 @@
         "tooltip-format-wifi": "{essid} ({signalStrength}%)\n{ifname}: {ipaddr}",
         "tooltip-format-ethernet": "{ifname}: {ipaddr}",
         "tooltip-format-disconnected": "Disconnected",
-        "on-click": "nm-connection-editor"
+        "on-click": "wifi-menu",
+        "on-click-right": "nm-connection-editor"
     },
     "bluetooth": {
         "format": " ",

@@ -105,6 +105,9 @@ You can also override apps at install time:
 
 - The taskbar is not Waybar's `wlr/taskbar`. That module cannot filter by workspace, so
   `scripts/taskbar-watch` renders ten image modules and collapses the empty ones.
+- Clicking the network module opens `wifi-menu`, a Rofi Wi-Fi picker with nearby networks,
+  password prompts, hidden networks and a link to `nm-connection-editor`. Right-click opens
+  `nm-connection-editor` directly for VPN, static IPs and saved profiles.
 - The clock popup is a small GTK3 window (`scripts/clock-popup`). B.S. data is in
   `data/calendar_bs.csv` and covers 1975-2100 B.S.
 - Thunar's wallpaper plugin only runs under XFCE, so `scripts/thunar` starts it with
@@ -159,6 +162,8 @@ For wallpaper, right-click an image in Thunar and choose **Set as wallpaper**, o
   directly with `wallpaper-set ~/Pictures/someimage.png`.
 - **Clipboard history is empty.** `cliphist list` should show entries. If it does not, the
   `wl-paste --watch cliphist store` autostart entries are not running.
+- **No Wi-Fi list in the GUI.** Click the network module in Waybar. If nothing opens, run
+  `wifi-menu` in a terminal and check for a Rofi error.
 - **Rofi does not appear.** You need Rofi 2.0 or newer for Wayland.
 
 ## Layout

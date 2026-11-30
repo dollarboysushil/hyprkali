@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Rofi front end for NetworkManager Wi-Fi.
+
+Lists nearby networks, connects (with a password prompt), disconnects, turns
+Wi-Fi on or off, and opens the full connection editor for everything else.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+import sys
+
+ROFI = [
+    "rofi",
+    "-dmenu",
+    "-i",
+    "-no-custom",
+    "-p",
+    "Wi-Fi",
+    "-theme-str",
+    "window {width: 480px;} listview {lines: 14;}",
+]
+
+ACTIONS = {
+    "wifi-on": ":: Wi-Fi on   (turn off)",
+    "wifi-off": ":: Wi-Fi off  (turn on)",
+    "rescan": ":: Rescan",
+    "advanced": ":: Advanced settings",
+    "hidden": ":: Connect to hidden network",
+}
+DISCONNECT_PREFIX = ":: Disconnect from "
+
+
+def run(command: list[str], timeout: int = 30) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        command,
+        text=True,
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def notify(summary: str, body: str = "") -> None:
+    if shutil.which("notify-send"):
+        subprocess.run(
+            ["notify-send", "-a", "Wi-Fi", "-i", "network-wireless", summary, body],
+            check=False,
+        )
+
+
+def rofi(lines: list[str]) -> str | None:
+    if not lines:
+        return None
+    try:
+        result = subprocess.run(
+            ROFI,
+            input="\n".join(lines),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    choice = result.stdout.strip()
+    return choice or None
+
+
+def prompt(label: str, password: bool = False) -> str | None:
+    command = ["rofi", "-dmenu", "-p", label, "-theme-str", "window {width: 400px;}"]
+    if password:
+        command.append("-password")
+    try:
+        result = subprocess.run(
+            command, text=True, capture_output=True, check=False
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.rstrip("\n")
+
+
+def wifi_enabled() -> bool:
+    return run(["nmcli", "-t", "-f", "WIFI", "general", "status"]).stdout.strip() == "enabled"
+
+
+def wifi_device() -> str | None:
+    for line in run(["nmcli", "-t", "-f", "DEVICE,TYPE", "device"]).stdout.splitlines():
+        device, _, kind = line.partition(":")
+        if kind == "wifi":
+            return device
+    return None
+
+
+def active_connection(device: str) -> str | None:
+    out = run(["nmcli", "-t", "-f", "DEVICE,STATE,CONNECTION", "device"])
+    for line in out.stdout.splitlines():
+        fields = line.split(":", 2)
+        if len(fields) == 3 and fields[0] == device and fields[1] == "connected":
+            return fields[2]
+    return None
+
+
+def nearby_networks() -> list[dict]:
+    out = run(
+        [
+            "nmcli",
+            "-m",
+            "multiline",
+            "-f",
+            "IN-USE,SIGNAL,SECURITY,SSID",
+            "device",
+            "wifi",
+            "list",
+        ]
+    )
+    records: list[dict] = []
+    current: dict = {}
+    for line in out.stdout.splitlines():
+        key, sep, value = line.partition(":")
+        if not sep:
+            continue
+        key = key.strip()
+        value = value.strip()
+        if key not in {"IN-USE", "SIGNAL", "SECURITY", "SSID"}:
+            continue
+        current[key] = value
+        if key == "SSID":
+            records.append(current)
+            current = {}
+
+    best: dict[str, dict] = {}
+    for record in records:
+        ssid = record.get("SSID", "")
+        if not ssid:
+            continue
+        signal = int(record.get("SIGNAL") or 0)
+        in_use = record.get("IN-USE") == "*"
+        security = record.get("SECURITY", "")
+        known = best.get(ssid)
+        if known is None:
+            best[ssid] = {
+                "ssid": ssid,
+                "signal": signal,
+                "security": security,
+                "in_use": in_use,
+            }
+        else:
+            known["in_use"] = known["in_use"] or in_use
+            if signal > known["signal"]:
+                known["signal"] = signal
+                known["security"] = security
+
+    return sorted(
+        best.values(),
+        key=lambda item: (not item["in_use"], -item["signal"], item["ssid"].lower()),
+    )
+
+
+def menu_lines() -> list[str]:
+    device = wifi_device()
+    connected = active_connection(device) if device else None
+    enabled = wifi_enabled()
+
+    lines = [ACTIONS["wifi-on"] if enabled else ACTIONS["wifi-off"]]
+    lines.append(ACTIONS["rescan"])
+    lines.append(ACTIONS["advanced"])
+    if connected:
+        lines.append(f"{DISCONNECT_PREFIX}{connected}")
+    lines.append(ACTIONS["hidden"])
+
+    if enabled:
+        for network in nearby_networks():
+            state = "connected  " if network["in_use"] else ""
+            security = network["security"] or "open"
+            lines.append(
+                f"{network['ssid']}\t{state}{network['signal']}%  {security}"
+            )
+    return lines
+
+
+def connect(ssid: str, security: str = "") -> None:
+    result = run(["nmcli", "--wait", "25", "device", "wifi", "connect", ssid])
+    error = (result.stdout + result.stderr).strip()
+    if result.returncode != 0 and re.search(
+        r"secrets|password|802-11-wireless-security", error, re.IGNORECASE
+    ):
+        password = prompt(f"Password for {ssid}", password=True)
+        if password is None:
+            return
+        result = run(
+            ["nmcli", "--wait", "25", "device", "wifi", "connect", ssid, "password", password]
+        )
+        error = (result.stdout + result.stderr).strip()
+
+    if result.returncode != 0:
+        notify("Could not connect", f"{ssid}\n{error[:300]}")
+        return
+
+    ip = ""
+    device = wifi_device()
+    if device:
+        out = run(["nmcli", "-t", "-f", "IP4.ADDRESS", "device", "show", device])
+        ip = out.stdout.strip().splitlines()[0] if out.stdout.strip() else ""
+    notify("Connected", f"{ssid}" + (f"\n{ip}" if ip else ""))
+
+
+def connect_hidden() -> None:
+    ssid = prompt("Hidden network name")
+    if not ssid:
+        return
+    password = prompt(f"Password for {ssid} (empty if open)", password=True)
+    if password is None:
+        return
+    command = ["nmcli", "--wait", "25", "device", "wifi", "connect", ssid, "hidden", "yes"]
+    if password:
+        command += ["password", password]
+    result = run(command)
+    if result.returncode == 0:
+        notify("Connected", ssid)
+    else:
+        error = (result.stdout + result.stderr).strip()
+        notify("Could not connect", f"{ssid}\n{error[:300]}")
+
+
+def main() -> None:
+    while True:
+        choice = rofi(menu_lines())
+        if choice is None:
+            return
+
+        if choice == ACTIONS["wifi-on"]:
+            run(["nmcli", "radio", "wifi", "off"])
+            notify("Wi-Fi off")
+            continue
+        if choice == ACTIONS["wifi-off"]:
+            run(["nmcli", "radio", "wifi", "on"])
+            notify("Wi-Fi on")
+            continue
+        if choice == ACTIONS["rescan"]:
+            run(["nmcli", "device", "wifi", "rescan"])
+            continue
+        if choice == ACTIONS["advanced"]:
+            subprocess.Popen(
+                ["nm-connection-editor"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return
+        if choice.startswith(DISCONNECT_PREFIX):
+            device = wifi_device()
+            if device:
+                run(["nmcli", "device", "disconnect", device])
+                notify("Disconnected")
+            return
+        if choice == ACTIONS["hidden"]:
+            connect_hidden()
+            return
+
+        if "\t" in choice:
+            ssid = choice.split("\t", 1)[0]
+            connect(ssid)
+        return
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)

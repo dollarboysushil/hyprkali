@@ -42,6 +42,7 @@ FILES=(
     "$HOME/.local/bin/thunar"
     "$HOME/.local/bin/wallpaper-set"
     "$HOME/.local/bin/wallpaper-watch"
+    "$HOME/.local/bin/wifi-menu"
     "$HOME/.local/share/clock-popup/calendar_bs.csv"
     "$HOME/.config/systemd/user/thunar.service.d/wallpaper.conf"
 )
